@@ -91,7 +91,8 @@ dpcm_project/
 ├── main.py            # runs the end-to-end simulation, sweeps and plots
 ├── requirements.txt   # numpy, matplotlib
 ├── README.md          # this file
-└── results/           # generated plots, original.wav / received.wav, console output
+├── results/                 # default run (ideal channel): plots, original.wav / received.wav, console output
+└── results_noisy_example/   # example run with channel noise ON (BPSK/AWGN, Eb/N0 = 5 dB)
 ```
 
 ---
@@ -103,11 +104,35 @@ pip install -r requirements.txt
 
 python main.py                                   # speech-like signal, 3 bits, order-2 predictor
 python main.py --signal sine --bits 4 --order 1  # different signal / parameters
-python main.py --ber 0.001                       # add channel errors (BSC)
-python main.py --ebn0 6                          # BPSK over AWGN at Eb/N0 = 6 dB
+python main.py --noise awgn --ebn0 6             # channel noise ON: BPSK over AWGN at Eb/N0 = 6 dB
+python main.py --noise bsc --ber 0.001           # channel noise ON: random bit flips, probability 0.001
+python main.py --noise off                       # channel noise OFF (ideal channel, the default)
 python main.py --signal wav --wav input.wav --seconds 2   # your own 16-bit WAV file
 python main.py --no-sweeps                       # skip the parameter sweeps (faster)
 ```
+
+### Channel noise: switch it on, off, or vary it
+
+The channel sits between the DPCM transmitter and receiver and corrupts the transmitted **bits**. Choose it with `--noise`:
+
+| Option | Meaning |
+|---|---|
+| `--noise off` | ideal channel, no errors (the **default**) |
+| `--noise awgn --ebn0 <dB>` | BPSK over additive white Gaussian noise. **Lower Eb/N0 = noisier.** Default level 6 dB |
+| `--noise bsc --ber <p>` | binary symmetric channel: every bit is flipped with probability `p`. Default `0.001` |
+| `--seed <n>` | different random noise realisation (same level, different error positions) |
+
+Examples: `--noise awgn --ebn0 10` (almost clean), `--noise awgn --ebn0 4` (very noisy), `--noise off` (clean).
+The older forms `--ebn0 6` and `--ber 0.001` (without `--noise`) still work and switch the matching noise on.
+If `--noise off` is given, any level options are ignored.
+
+**Choosing a noise level.** For the default 8 kHz speech-like signal (24 000 bits), Eb/N0 of about 4 to 8 dB shows
+the effect clearly. For CD-rate music (44.1 kHz, 6 bits per sample, about 1.6 million bits per 6 s) the transition
+from "ruined" to "clean" lies around **Eb/N0 = 9 to 11 dB**, because even a very small BER hits a long recording.
+Lower values give mostly noise.
+
+The console summary reports the number of bit errors and how many received code words (samples) were corrupted.
+When noise is ON the program also writes `10_channel.png` and `11_error_propagation.png` (see the plot list below).
 
 ### Running DPCM on an MP3 file and listening to the result
 
@@ -138,7 +163,7 @@ command-line program (if it is installed and on the PATH). Any one of them is en
 **What to try**
 * `--bits 2 / 4 / 6 / 8` — hear the quantization noise fall as the bits increase (roughly 6 dB per bit).
 * Compare against plain PCM at the same bits using the printed SQNR numbers.
-* `--ber 1e-5`, `1e-4` — hear what channel errors do to the received audio.
+* `--noise awgn --ebn0 11`, then `10` and `9` — hear the output go from clean to damaged as the channel gets noisier (or `--noise bsc --ber 1e-5` / `1e-4`).
 * `--vmax-percentile 99.9` — a finer quantizer step for music with occasional loud transients.
 
 | Option | Meaning | Default |
@@ -151,13 +176,17 @@ command-line program (if it is installed and on the PATH). Any one of them is en
 | `--bits` | bits per sample | `3` |
 | `--order` | predictor order `p` | `2` |
 | `--vmax-percentile` | quantizer range = this percentile of `|e|` (100 = peak) | `100` |
-| `--ber` | BSC bit-error probability | `0` |
-| `--ebn0` | BPSK/AWGN Eb/N0 in dB (overrides `--ber`) | – |
+| `--noise` | `off`, `awgn` or `bsc` (channel noise) | `off` (or inferred from `--ebn0` / `--ber`) |
+| `--ebn0` | noise level for `awgn`: Eb/N0 in dB (lower = noisier) | `6` when `--noise awgn` |
+| `--ber` | noise level for `bsc`: bit-flip probability | `0.001` when `--noise bsc` |
+| `--seed` | random seed of the channel noise | `1` |
+| `--zoom-start` | start time (s) of the window shown in the waveform plots | automatic |
+| `--zoom-len` | number of samples shown in the waveform plots | `200` |
 | `--play` | play original, then DPCM output | off |
 | `--out` | output folder | `results` |
 | `--no-sweeps` | skip the parameter sweeps | off |
 
-For long recordings the parameter sweeps (plots 03–06) are run on a short excerpt (about 0.5 s) taken from the
+For long recordings the parameter sweeps (plots 03–06 and 12) are run on a short excerpt (about 0.5 s) taken from the
 middle of the signal so that they finish quickly; the main run and the WAV files use the full selected excerpt.
 
 ---
@@ -186,16 +215,25 @@ SQNR versus number of bits (error-free channel):
 | 7 | 48.20 | 39.02 |
 | 8 | 54.19 | 45.07 |
 
-Plots in `results/`:
+Plots in `results/` (the program writes all of them; 10 and 11 only when channel noise is ON):
 
 | File | Shows |
 |---|---|
-| `01_waveforms.png` | original vs received signal, prediction error vs quantized error, reconstruction error |
-| `02_histograms.png` | amplitude histograms of `x[n]` and `e[n]` (prediction narrows the distribution) |
+| `01_waveforms.png` | **the whole chain in five panels:** original signal, quantized error at the transmitter, quantized error at the receiver (channel-corrupted samples marked with red crosses), reconstructed signal, reconstruction error |
+| `02_histograms.png` | amplitude histograms of `x[n]` and `e[n]` (prediction narrows the distribution) and how often each quantizer level is used |
 | `03_snr_vs_bits.png` | DPCM vs PCM SQNR as bits per sample increase |
-| `04_snr_vs_order.png` | effect of predictor order |
-| `05_snr_vs_ber.png` | end-to-end SNR vs channel bit error rate |
+| `04_snr_vs_order.png` | effect of predictor order on prediction gain and SQNR |
+| `05_snr_vs_ber.png` | end-to-end SNR vs channel BER for predictor orders 1, 2, 4 (and the selected one): the robustness trade-off |
 | `06_link_vs_ebn0.png` | simulated vs theoretical BPSK BER, and DPCM SNR vs Eb/N0 |
+| `07_prediction.png` | predictor output vs the actual signal, and the prediction error left to transmit |
+| `08_quantizer.png` | quantizer input-output staircase with the actual samples, and the quantization-error histogram (compared with `step²/12`) |
+| `09_spectrum.png` | spectra of the signal, the prediction error and the reconstruction error |
+| `10_channel.png` | *(noise ON)* transmitted BPSK symbols vs noisy received values with bit errors marked, and the histogram of received values (two Gaussian clouds, threshold at 0) with measured vs theoretical BER |
+| `11_error_propagation.png` | *(noise ON)* receiver output vs what it should be, and their difference: each channel error rings through the predictor and slowly dies away |
+| `12_noise_levels.png` | the same signal received at ideal, 10, 6, 4 and 2 dB Eb/N0, with BER and SNR for each |
+
+Use `--zoom-start` and `--zoom-len` to choose which part of the signal appears in plots 01, 07 and 12.
+A ready-made noisy example (Eb/N0 = 5 dB) is in `results_noisy_example/`.
 
 `original.wav` and `received.wav` can be played to hear the result.
 

@@ -318,17 +318,26 @@ def binary_symmetric_channel(stream: np.ndarray, ber: float,
     return np.bitwise_xor(stream, flips.astype(np.uint8))
 
 
-def bpsk_awgn_channel(stream: np.ndarray, ebn0_db: float,
-                      rng: np.random.Generator | None = None) -> np.ndarray:
-    """BPSK (0 -> -1, 1 -> +1) over AWGN, hard-decision detection.
+def bpsk_awgn_soft(stream: np.ndarray, ebn0_db: float,
+                   rng: np.random.Generator | None = None) -> tuple[np.ndarray, np.ndarray]:
+    """BPSK (0 -> -1, 1 -> +1) over AWGN. Returns (transmitted symbols, noisy received values).
 
+    The received values are what the demodulator sees BEFORE the decision.
     With Eb = 1:  sigma^2 = N0/2 = 1 / (2 * Eb/N0).
-    Theoretical BER = 0.5 * erfc( sqrt(Eb/N0) ).
     """
     rng = rng or np.random.default_rng()
     sigma = math.sqrt(1.0 / (2.0 * 10 ** (ebn0_db / 10.0)))
     tx = 2.0 * stream.astype(float) - 1.0
-    rx = tx + sigma * rng.standard_normal(tx.shape)
+    return tx, tx + sigma * rng.standard_normal(tx.shape)
+
+
+def bpsk_awgn_channel(stream: np.ndarray, ebn0_db: float,
+                      rng: np.random.Generator | None = None) -> np.ndarray:
+    """BPSK over AWGN with hard-decision detection (decide 1 if the value is > 0).
+
+    Theoretical BER = 0.5 * erfc( sqrt(Eb/N0) ).
+    """
+    _, rx = bpsk_awgn_soft(stream, ebn0_db, rng)
     return (rx > 0).astype(np.uint8)
 
 
@@ -339,21 +348,37 @@ def theoretical_bpsk_ber(ebn0_db: float) -> float:
 # --------------------------------------------------------------------------- #
 # 7. Receiver
 # --------------------------------------------------------------------------- #
-def dpcm_receive(rx_bits: np.ndarray, params: DPCMParams) -> np.ndarray:
-    """DPCM decoder: bits -> indices -> e_q -> x_rec = x_pred + e_q."""
+@dataclass
+class RxResult:
+    indices: np.ndarray                # quantizer indices recovered from the received bits
+    error_q: np.ndarray                # e_q'[n] decoded at the receiver (0 for the header samples)
+    prediction: np.ndarray             # receiver's x_pred[n]
+    x_out: np.ndarray                  # reconstructed signal x^[n]
+
+
+def dpcm_receive_detailed(rx_bits: np.ndarray, params: DPCMParams) -> RxResult:
+    """DPCM decoder: bits -> indices -> e_q' -> x^ = x_pred + e_q'  (keeps the intermediate signals)."""
     idx = bits_to_indices(rx_bits, params.bits)
     q = UniformQuantizer(params.bits, params.vmax)
     p = params.order
     a_rev = params.coeffs[::-1].copy()
     N = len(idx) + p
-    e_q = q.decode(idx)                              # whole array at once
 
+    e_q = np.zeros(N)
+    e_q[p:] = q.decode(idx)                          # whole array at once
+    pred = np.zeros(N)
     x_out = np.zeros(N)
     x_out[:p] = params.header
     for n in range(p, N):
         pr = float(np.dot(a_rev, x_out[n - p:n])) if p else 0.0
-        x_out[n] = pr + e_q[n - p]
-    return x_out
+        pred[n] = pr
+        x_out[n] = pr + e_q[n]
+    return RxResult(idx, e_q, pred, x_out)
+
+
+def dpcm_receive(rx_bits: np.ndarray, params: DPCMParams) -> np.ndarray:
+    """DPCM decoder (output signal only)."""
+    return dpcm_receive_detailed(rx_bits, params).x_out
 
 
 # --------------------------------------------------------------------------- #
@@ -375,3 +400,13 @@ def snr_db(reference: np.ndarray, test: np.ndarray, skip: int = 0) -> float:
 
 def prediction_gain_db(x: np.ndarray, e: np.ndarray, skip: int = 0) -> float:
     return 10 * math.log10(np.var(x[skip:]) / np.var(e[skip:]))
+
+
+def psd_db(x: np.ndarray, fs: float, nfft: int = 1024) -> tuple[np.ndarray, np.ndarray]:
+    """Power spectral density estimate (averaged, Hann-windowed periodograms) in dB/Hz."""
+    nfft = int(min(nfft, len(x)))
+    win = np.hanning(nfft)
+    hop = max(nfft // 2, 1)
+    segs = [x[i:i + nfft] * win for i in range(0, len(x) - nfft + 1, hop)]
+    p = np.mean([np.abs(np.fft.rfft(sg)) ** 2 for sg in segs], axis=0) / (np.sum(win ** 2) * fs)
+    return np.fft.rfftfreq(nfft, 1.0 / fs), 10 * np.log10(p + 1e-20)
