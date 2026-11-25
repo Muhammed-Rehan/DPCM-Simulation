@@ -89,8 +89,9 @@ known to the receiver (sent as side information). The first `p` samples are sent
 dpcm_project/
 ├── dpcm.py            # building blocks: signals, MP3/WAV loading, predictor, quantizer, Tx, channels, Rx, metrics
 ├── main.py            # runs the end-to-end simulation, sweeps and plots
-├── requirements.txt   # numpy, matplotlib
+├── requirements.txt   # numpy, matplotlib (miniaudio optional, for MP3 input)
 ├── README.md          # this file
+├── docs/              # DPCM_Presentation.pptx, DPCM_Presentation_Speech.docx, DPCM_Project_Report.docx
 ├── results/                 # default run (ideal channel): plots, original.wav / received.wav, console output
 └── results_noisy_example/   # example run with channel noise ON (BPSK/AWGN, Eb/N0 = 5 dB)
 ```
@@ -104,6 +105,7 @@ pip install -r requirements.txt
 
 python main.py                                   # speech-like signal, 3 bits, order-2 predictor
 python main.py --signal sine --bits 4 --order 1  # different signal / parameters
+python main.py --signal sine --freq 1000         # sine wave at a chosen frequency (Hz, must be below fs/2)
 python main.py --noise awgn --ebn0 6             # channel noise ON: BPSK over AWGN at Eb/N0 = 6 dB
 python main.py --noise bsc --ber 0.001           # channel noise ON: random bit flips, probability 0.001
 python main.py --noise off                       # channel noise OFF (ideal channel, the default)
@@ -173,6 +175,7 @@ command-line program (if it is installed and on the PATH). Any one of them is en
 | `--start` | start position inside the WAV/MP3 file (seconds) | `0` |
 | `--seconds` | duration to simulate | `1` (synthetic), `10` (files) |
 | `--fs` | sampling rate for synthetic signals | `8000` |
+| `--freq` | sine frequency in Hz (with `--signal sine`; must be below `fs/2`) | `300` |
 | `--bits` | bits per sample | `3` |
 | `--order` | predictor order `p` | `2` |
 | `--vmax-percentile` | quantizer range = this percentile of `|e|` (100 = peak) | `100` |
@@ -186,8 +189,8 @@ command-line program (if it is installed and on the PATH). Any one of them is en
 | `--out` | output folder | `results` |
 | `--no-sweeps` | skip the parameter sweeps | off |
 
-For long recordings the parameter sweeps (plots 03–06 and 12) are run on a short excerpt (about 0.5 s) taken from the
-middle of the signal so that they finish quickly; the main run and the WAV files use the full selected excerpt.
+For long recordings the parameter sweeps (plots 03–06 and 12) are run on an excerpt of at most 24 000 samples (about 0.5 s of
+CD-rate audio) taken from the middle of the signal so that they finish quickly; the main run and the WAV files use the full selected excerpt.
 
 ---
 
@@ -214,6 +217,32 @@ SQNR versus number of bits (error-free channel):
 | 6 | 42.11 | 32.98 |
 | 7 | 48.20 | 39.02 |
 | 8 | 54.19 | 45.07 |
+
+Prediction gain and SQNR against predictor order (3 bits, error-free channel):
+
+| order | gain (dB) | DPCM SQNR (dB) |
+|---|---|---|
+| 1 | 10.91 | 18.42 |
+| 2 | 14.02 | 24.03 |
+| 3 | 14.23 | 26.08 |
+| 4 | 14.32 | 26.20 |
+| 5 | 15.18 | 27.19 |
+| 6 | 15.43 | 27.31 |
+| 7 | 15.53 | 27.52 |
+| 8 | 15.59 | 27.47 |
+
+End-to-end SNR over BPSK/AWGN (order 2, 3 bits, seed 1, one noise realisation):
+
+| Eb/N0 (dB) | theoretical BER | bit errors (of 23 994) | SNR (dB) |
+|---|---|---|---|
+| 0 | 7.9e-2 | 1809 | −4.42 |
+| 2 | 3.8e-2 | 870 | −1.46 |
+| 4 | 1.3e-2 | 293 | 2.93 |
+| 6 | 2.4e-3 | 51 | 10.47 |
+| 8 | 1.9e-4 | 2 | 22.35 |
+| 10 | 3.9e-6 | 0 | 24.03 |
+
+The noisy example (`--noise awgn --ebn0 5`) gave 144 bit errors (BER 6.0e-3), 143 of 7998 code words corrupted, and an end-to-end SNR of 5.69 dB.
 
 Plots in `results/` (the program writes all of them; 10 and 11 only when channel noise is ON):
 
@@ -246,10 +275,12 @@ A ready-made noisy example (Eb/N0 = 5 dB) is in `results_noisy_example/`.
   its own output, the error spreads to following samples (it decays because the predictor is stable).
   A single most-significant-bit error causes a large error. In the noisy-channel runs the end-to-end SNR drops sharply
   compared to the error-free value (e.g. ≈ 24 dB → ≈ 4.7 dB at BER ≈ 1 %).
-* **Predictor order trades quality for robustness.** On a synthetic music-like test clip (6 bits, BER = 10⁻⁴) the end-to-end SNR was
+* **Predictor order can trade quality for robustness.** On a synthetic music-like test clip (6 bits, BER = 10⁻⁴) the end-to-end SNR was
   about 10.7 dB with an order-1 predictor but only about 6.5 dB with order 4, even though order 4 gives the higher
   SNR on a clean channel. A stronger predictor has poles closer to the unit circle, so a wrong bit "rings" for longer in the
-  receiver. This is why practical DPCM/ADPCM systems use leaky predictors or error protection.
+  receiver. This is why practical DPCM/ADPCM systems use leaky predictors or error protection. The effect depends on the signal and
+  operating point: on the default speech-like signal (3 bits, BSC) orders 1, 2 and 4 gave about 11.7, 13.8 and 14.5 dB at BER = 10⁻³,
+  so there the higher order was slightly *better*.
 * **DPCM is not a compression scheme like MP3.** DPCM still sends `b` bits for every sample (6 bits × 44.1 kHz ≈ 265 kbit/s
   per channel), whereas a typical MP3 uses about 128 kbit/s for both channels. DPCM's benefit is better quality than PCM at the same
   bit rate, or the same quality with fewer bits per sample.
@@ -265,9 +296,15 @@ A ready-made noisy example (Eb/N0 = 5 dB) is in `results_noisy_example/`.
 * Audio files are converted to mono (channel average) before processing; the sampling rate is not changed.
 * The whole excerpt is processed in memory with a per-sample Python loop (about 0.5 s per 5 s of CD-quality audio); keep `--seconds` to a minute or two.
 
-## 7. Possible extensions
+## 7. Documentation for presentation
+
+The `docs/` folder contains the slide deck (`DPCM_Presentation.pptx`), a speaker script with demo cues
+(`DPCM_Presentation_Speech.docx`) and the full project report (`DPCM_Project_Report.docx`).
+
+## 8. Possible extensions
 
 * Adaptive quantizer / predictor (ADPCM).
 * Gray-coded indices, or error-protection codes to improve robustness to bit errors.
 * Non-uniform (µ-law) quantizer for the prediction error.
+* Leaky predictors to limit error propagation.
 * Compare with delta modulation (1-bit, order-1 DPCM).
