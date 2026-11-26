@@ -1,6 +1,6 @@
 """
 main.py - Run the end-to-end DPCM simulation and generate all plots/results.
- 
+
 Examples
 --------
     python main.py                                  # speech-like signal, 3 bits, order 2, ideal channel
@@ -13,28 +13,28 @@ Examples
     python main.py --signal mp3 --mp3 song.mp3 --seconds 10 --bits 6 --play
     python main.py --zoom-start 0.2 --zoom-len 300  # choose the part of the signal shown in the waveform plots
 """
- 
+
 from __future__ import annotations
- 
+
 import argparse
 import os
 import shutil
 import subprocess
 import sys
 from dataclasses import dataclass
- 
+
 import matplotlib
 matplotlib.use("Agg")                       # works without a display
 import matplotlib.pyplot as plt
 import numpy as np
- 
+
 import dpcm as D
- 
+
 SWEEP_MAX_SAMPLES = 24000          # parameter sweeps use at most this many samples (keeps them quick)
 DEFAULT_EBN0_DB = 6.0              # used when --noise awgn is given without --ebn0
 DEFAULT_BER = 1e-3                 # used when --noise bsc is given without --ber
- 
- 
+
+
 # --------------------------------------------------------------------------- #
 # One complete transmitter -> channel -> receiver run
 # --------------------------------------------------------------------------- #
@@ -46,15 +46,15 @@ class LinkResult:
     tx_symbols: np.ndarray | None      # BPSK symbols sent (AWGN only)
     soft: np.ndarray | None            # noisy values seen by the demodulator (AWGN only)
     bit_errors: int
- 
+
     @property
     def x_hat(self):
         return self.rx.x_out
- 
- 
+
+
 def run_link(x, bits, order, ber=0.0, ebn0=None, seed=1, vmax_percentile=100.0, tx=None):
     """Transmit x, pass the bits through the channel, receive.
- 
+
     ebn0 (dB) -> BPSK over AWGN with hard decisions;  ber > 0 -> binary symmetric channel;
     neither -> ideal channel.  A precomputed transmitter result can be passed in as `tx`.
     """
@@ -71,8 +71,8 @@ def run_link(x, bits, order, ber=0.0, ebn0=None, seed=1, vmax_percentile=100.0, 
         rx_bits = tx.bitstream.copy()
     rx = D.dpcm_receive_detailed(rx_bits, tx.params)
     return LinkResult(tx, rx, rx_bits, tx_sym, soft, int(np.sum(rx_bits != tx.bitstream)))
- 
- 
+
+
 def zoom_window(n, order, fs, zoom_start, zoom_len, is_file):
     """Sample range shown in the waveform plots."""
     zoom_len = int(min(zoom_len, n))
@@ -82,14 +82,14 @@ def zoom_window(n, order, fs, zoom_start, zoom_len, is_file):
         start = n // 2 if is_file else order + 400
     start = max(0, min(start, n - zoom_len))
     return start, slice(start, start + zoom_len)
- 
- 
+
+
 def _save(fig, outdir, name):
     fig.tight_layout()
     fig.savefig(os.path.join(outdir, name), dpi=150)
     plt.close(fig)
- 
- 
+
+
 # --------------------------------------------------------------------------- #
 # Plot 01 - the whole signal chain
 # --------------------------------------------------------------------------- #
@@ -99,17 +99,17 @@ def plot_waveforms(x, link, fs, order, outdir, s, noise_label):
     x_hat = link.x_hat
     n_idx = np.flatnonzero(tx.indices != rx.indices) + order      # samples whose index was corrupted
     n_idx = n_idx[(n_idx >= s.start) & (n_idx < s.stop)]
- 
+
     fig, ax = plt.subplots(5, 1, figsize=(10.5, 12.5), sharex=True)
- 
+
     ax[0].plot(t[s], x[s], color="tab:blue")
     ax[0].set_title("1. Original signal x[n]  (transmitter input)")
- 
+
     ax[1].plot(t[s], tx.error[s], color="0.65", lw=1, label="prediction error e[n] (before quantizer)")
     ax[1].step(t[s], tx.error_q[s], where="mid", color="tab:green", label="quantized error e_q[n] TRANSMITTED")
     ax[1].set_title("2. Quantized prediction error at the transmitter")
     ax[1].legend(loc="upper right", fontsize=8)
- 
+
     ax[2].step(t[s], rx.error_q[s], where="mid", color="tab:purple", label="quantized error e_q'[n] RECEIVED")
     if len(n_idx):
         ax[2].plot(t[n_idx], rx.error_q[n_idx], "rx", ms=9, mew=2,
@@ -119,21 +119,21 @@ def plot_waveforms(x, link, fs, order, outdir, s, noise_label):
         ax[2].set_title(f"3. Quantized prediction error at the receiver  ({noise_label}: "
                         "identical to the transmitted one in this window)")
     ax[2].legend(loc="upper right", fontsize=8)
- 
+
     ax[3].plot(t[s], x[s], color="0.7", lw=1, label="original x[n]")
     ax[3].step(t[s], x_hat[s], where="mid", color="tab:orange", label="reconstructed x^[n]")
     ax[3].set_title("4. Reconstructed signal at the receiver output")
     ax[3].legend(loc="upper right", fontsize=8)
- 
+
     ax[4].plot(t[s], x[s] - x_hat[s], color="crimson")
     ax[4].set_title("5. Reconstruction error  x[n] - x^[n]")
     ax[4].set_xlabel("time (s)")
- 
+
     for a in ax:
         a.grid(alpha=0.3)
     _save(fig, outdir, "01_waveforms.png")
- 
- 
+
+
 # --------------------------------------------------------------------------- #
 # Plot 02 - amplitude distributions
 # --------------------------------------------------------------------------- #
@@ -154,10 +154,10 @@ def plot_histograms(x, tx, order, outdir):
         a.grid(alpha=0.3)
     fig.suptitle("Prediction concentrates the amplitude distribution around zero")
     _save(fig, outdir, "02_histograms.png")
- 
- 
+
+
 # --------------------------------------------------------------------------- #
-# Plots 03-06 - parameter sweeps
+# Plots 03-04 - parameter sweeps
 # --------------------------------------------------------------------------- #
 def plot_snr_vs_bits(x, order, outdir, max_bits=8):
     bits_list = np.arange(1, max_bits + 1)
@@ -176,8 +176,8 @@ def plot_snr_vs_bits(x, order, outdir, max_bits=8):
     ax.legend()
     _save(fig, outdir, "03_snr_vs_bits.png")
     return bits_list, np.array(s_dpcm), np.array(s_pcm)
- 
- 
+
+
 def plot_snr_vs_order(x, bits, outdir, max_order=8):
     orders = np.arange(1, max_order + 1)
     gains, snrs = [], []
@@ -194,61 +194,10 @@ def plot_snr_vs_order(x, bits, outdir, max_order=8):
     ax.grid(alpha=0.3)
     ax.legend()
     _save(fig, outdir, "04_snr_vs_order.png")
- 
- 
-def plot_snr_vs_ber(x, bits, order, outdir, trials=3):
-    """End-to-end SNR vs channel BER for several predictor orders (shows the robustness trade-off)."""
-    bers = np.logspace(-5, -1, 7)
-    orders = sorted({1, 2, 4, order})
-    fig, ax = plt.subplots(figsize=(7.5, 4.8))
-    for p in orders:
-        tx = D.dpcm_transmit(x, bits=bits, order=p)            # transmitter does not depend on the channel
-        clean = D.snr_db(x, tx.x_rec, skip=p)
-        vals = [np.mean([D.snr_db(x, run_link(x, bits, p, ber=b, seed=sd, tx=tx).x_hat, skip=p)
-                         for sd in range(trials)]) for b in bers]
-        line, = ax.semilogx(bers, vals, "o-", label=f"order {p}" + ("  (selected)" if p == order else ""))
-        ax.axhline(clean, color=line.get_color(), ls=":", lw=1)
-    ax.set_xlabel("channel bit error rate (BSC)")
-    ax.set_ylabel("end-to-end SNR (dB)")
-    ax.set_title("Effect of channel errors  (dotted = error-free SNR of that order)")
-    ax.grid(alpha=0.3, which="both")
-    ax.legend()
-    _save(fig, outdir, "05_snr_vs_ber.png")
- 
- 
-def plot_snr_vs_ebn0(x, bits, order, outdir, trials=3):
-    ebn0s = np.arange(0, 11, 1)
-    tx = D.dpcm_transmit(x, bits=bits, order=order)
-    means, ber_meas, ber_theory = [], [], []
-    for e in ebn0s:
-        snrs, errs = [], []
-        for sd in range(trials):
-            lk = run_link(x, bits, order, ebn0=float(e), seed=sd, tx=tx)
-            snrs.append(D.snr_db(x, lk.x_hat, skip=order))
-            errs.append(lk.bit_errors / len(lk.rx_bits))
-        means.append(np.mean(snrs))
-        ber_meas.append(np.mean(errs))
-        ber_theory.append(D.theoretical_bpsk_ber(float(e)))
-    fig, ax = plt.subplots(1, 2, figsize=(11, 4.3))
-    ax[0].semilogy(ebn0s, ber_meas, "o", label="simulated")
-    ax[0].semilogy(ebn0s, ber_theory, "-", label="theory: 0.5 erfc(sqrt(Eb/N0))")
-    ax[0].set_xlabel("Eb/N0 (dB)")
-    ax[0].set_ylabel("BER")
-    ax[0].set_title("BPSK over AWGN")
-    ax[0].grid(alpha=0.3, which="both")
-    ax[0].legend()
-    ax[1].plot(ebn0s, means, "o-")
-    ax[1].axhline(D.snr_db(x, tx.x_rec, skip=order), color="gray", ls=":", label="error-free")
-    ax[1].set_xlabel("Eb/N0 (dB)")
-    ax[1].set_ylabel("end-to-end SNR (dB)")
-    ax[1].set_title("DPCM link quality vs channel Eb/N0")
-    ax[1].grid(alpha=0.3)
-    ax[1].legend()
-    _save(fig, outdir, "06_link_vs_ebn0.png")
- 
- 
+
+
 # --------------------------------------------------------------------------- #
-# Plots 07-09 - how the DPCM blocks behave
+# Plot 07 - how the predictor behaves
 # --------------------------------------------------------------------------- #
 def plot_prediction(x, tx, fs, order, outdir, s):
     t = np.arange(len(x)) / fs
@@ -263,51 +212,10 @@ def plot_prediction(x, tx, fs, order, outdir, s):
     for a in ax:
         a.grid(alpha=0.3)
     _save(fig, outdir, "07_prediction.png")
- 
- 
-def plot_quantizer(tx, order, outdir):
-    q = D.UniformQuantizer(tx.params.bits, tx.params.vmax)
-    e, eq = tx.error[order:], tx.error_q[order:]
-    v = np.linspace(-1.15 * q.vmax, 1.15 * q.vmax, 4000)
-    fig, ax = plt.subplots(1, 2, figsize=(12, 4.8))
-    ax[0].plot(v, v, "k:", lw=1, label="ideal (no quantizer)")
-    ax[0].step(v, q.decode(q.encode(v)), where="mid", color="tab:green", label="quantizer output")
-    sel = np.arange(0, len(e), max(1, len(e) // 400))
-    ax[0].plot(e[sel], eq[sel], ".", color="tab:red", ms=3, label="actual samples")
-    ax[0].set_xlabel("input: prediction error e[n]")
-    ax[0].set_ylabel("output: quantized error e_q[n]")
-    ax[0].set_title(f"Quantizer characteristic ({q.bits} bits, {q.levels} levels, step = {q.step:.4f})")
-    ax[0].grid(alpha=0.3)
-    ax[0].legend()
- 
-    qerr = e - eq
-    ax[1].hist(qerr, bins=60, color="slateblue")
-    for edge in (-q.step / 2, q.step / 2):
-        ax[1].axvline(edge, color="k", ls="--", lw=1)
-    ax[1].set_title(f"Quantization error e - e_q  (dashed: +/- step/2)\n"
-                    f"measured variance {np.var(qerr):.2e}   vs   step^2/12 = {q.step ** 2 / 12:.2e}")
-    ax[1].set_xlabel("quantization error")
-    ax[1].grid(alpha=0.3)
-    _save(fig, outdir, "08_quantizer.png")
- 
- 
-def plot_spectrum(x, tx, x_hat, fs, order, outdir):
-    fig, ax = plt.subplots(figsize=(8.5, 5))
-    for sig, label in ((x[order:], "signal x[n]"),
-                       (tx.error[order:], "prediction error e[n]"),
-                       ((x - x_hat)[order:], "reconstruction error x - x^")):
-        f, p = D.psd_db(sig, fs)
-        ax.plot(f, p, label=label)
-    ax.set_xlabel("frequency (Hz)")
-    ax.set_ylabel("power spectral density (dB/Hz)")
-    ax.set_title("Spectra: prediction flattens the signal; quantization noise is roughly white")
-    ax.grid(alpha=0.3)
-    ax.legend()
-    _save(fig, outdir, "09_spectrum.png")
- 
- 
+
+
 # --------------------------------------------------------------------------- #
-# Plots 10-12 - the channel and its consequences
+# Plots 10-11 - the channel and its consequences
 # --------------------------------------------------------------------------- #
 def plot_channel(link, s, order, bits, outdir, kind, level, nshow=64):
     tx = link.tx
@@ -318,7 +226,7 @@ def plot_channel(link, s, order, bits, outdir, kind, level, nshow=64):
     k = np.arange(len(sent))
     wrong = np.flatnonzero(sent != got)
     has_soft = link.soft is not None
- 
+
     fig, ax = plt.subplots(2 if has_soft else 1, 1, figsize=(10.5, 7.5 if has_soft else 3.8))
     ax = np.atleast_1d(ax)
     ax[0].step(k, 2 * sent - 1, where="mid", color="tab:blue", label="transmitted BPSK symbol (+1 / -1)")
@@ -334,7 +242,7 @@ def plot_channel(link, s, order, bits, outdir, kind, level, nshow=64):
     ax[0].set_xlabel("bit number")
     ax[0].legend(loc="upper right", fontsize=8)
     ax[0].grid(alpha=0.3)
- 
+
     if has_soft:
         ax[1].hist(link.soft, bins=120, color="tab:orange", alpha=0.85)
         for xv, ls in ((-1, ":"), (1, ":"), (0, "-")):
@@ -346,8 +254,8 @@ def plot_channel(link, s, order, bits, outdir, kind, level, nshow=64):
         ax[1].set_xlabel("received value")
         ax[1].grid(alpha=0.3)
     _save(fig, outdir, "10_channel.png")
- 
- 
+
+
 def plot_error_propagation(x, link, fs, order, outdir, span=400):
     tx, rx = link.tx, link.rx
     bad = np.flatnonzero(tx.indices != rx.indices) + order
@@ -359,7 +267,7 @@ def plot_error_propagation(x, link, fs, order, outdir, span=400):
     t = np.arange(len(x)) / fs
     s = slice(a, b)
     in_win = bad[(bad >= a) & (bad < b)]
- 
+
     fig, ax = plt.subplots(2, 1, figsize=(10, 6.5), sharex=True)
     ax[0].plot(t[s], tx.x_rec[s], color="tab:blue", label="transmitter's reconstruction (what the receiver SHOULD output)")
     ax[0].plot(t[s], link.x_hat[s], color="tab:orange", label="receiver output")
@@ -376,26 +284,8 @@ def plot_error_propagation(x, link, fs, order, outdir, span=400):
                transform=ax[1].transAxes, va="top", fontsize=8)
     _save(fig, outdir, "11_error_propagation.png")
     return True
- 
- 
-def plot_noise_levels(x, bits, order, fs, outdir, s, ebn0_list=(None, 10, 6, 4, 2), seed=1):
-    """The same signal received over channels of decreasing quality."""
-    tx = D.dpcm_transmit(x, bits=bits, order=order)
-    t = np.arange(len(x)) / fs
-    fig, ax = plt.subplots(len(ebn0_list), 1, figsize=(10.5, 2.5 * len(ebn0_list)), sharex=True)
-    for a_, e in zip(ax, ebn0_list):
-        lk = run_link(x, bits, order, ebn0=e, seed=seed, tx=tx)
-        snr = D.snr_db(x, lk.x_hat, skip=order)
-        name = "ideal channel" if e is None else f"Eb/N0 = {e} dB"
-        a_.plot(t[s], x[s], color="0.7", lw=1)
-        a_.step(t[s], lk.x_hat[s], where="mid", color="tab:orange", lw=1)
-        a_.set_title(f"{name}:  BER = {lk.bit_errors / len(lk.rx_bits):.1e},  end-to-end SNR = {snr:.1f} dB", fontsize=9)
-        a_.grid(alpha=0.3)
-    ax[-1].set_xlabel("time (s)")
-    fig.suptitle("Received signal (orange) vs original (grey) as the channel gets noisier", y=1.0)
-    _save(fig, outdir, "12_noise_levels.png")
- 
- 
+
+
 # --------------------------------------------------------------------------- #
 # Playback (standard library / system players only)
 # --------------------------------------------------------------------------- #
@@ -420,8 +310,8 @@ def play_wav(path):
         return False
     print(" [play] no audio player found - open the WAV files in the results folder instead.")
     return False
- 
- 
+
+
 # --------------------------------------------------------------------------- #
 def resolve_noise(args):
     """Turn the --noise / --ebn0 / --ber options into (mode, ber, ebn0, label)."""
@@ -435,8 +325,8 @@ def resolve_noise(args):
         return "awgn", 0.0, e, f"noise ON: BPSK/AWGN, Eb/N0 = {e:g} dB"
     b = args.ber if args.ber > 0 else DEFAULT_BER
     return "bsc", b, None, f"noise ON: BSC, bit-flip probability = {b:g}"
- 
- 
+
+
 def main():
     ap = argparse.ArgumentParser(description="End-to-end DPCM simulation")
     ap.add_argument("--signal", default="speech",
@@ -474,12 +364,12 @@ def main():
                     help="play the original and then the DPCM output through the speakers")
     ap.add_argument("--no-sweeps", action="store_true", help="skip the parameter sweeps (faster)")
     args = ap.parse_args()
- 
+
     os.makedirs(args.out, exist_ok=True)
     is_file = args.signal in ("wav", "mp3")
     seconds = args.seconds if args.seconds is not None else (10.0 if is_file else 1.0)
     mode, ber, ebn0, noise_label = resolve_noise(args)
- 
+
     # ---- input -------------------------------------------------------------
     source = args.signal
     if args.signal == "wav":
@@ -502,7 +392,7 @@ def main():
             sys.exit(f"\nERROR: {exc}")
         if args.signal == "sine":
             source = f"sine wave, {args.freq:g} Hz"
- 
+
     # ---- end-to-end run ------------------------------------------------------
     link = run_link(x, args.bits, args.order, ber, ebn0, seed=args.seed,
                     vmax_percentile=args.vmax_percentile)
@@ -513,7 +403,7 @@ def main():
     snr_pcm = D.snr_db(x, D.pcm_roundtrip(x, args.bits))
     gain = D.prediction_gain_db(x, tx.error, skip=p)
     n_bad_codes = int(np.sum(tx.indices != rx.indices))
- 
+
     print("=" * 62)
     print(" DPCM END-TO-END SIMULATION")
     print("=" * 62)
@@ -534,20 +424,19 @@ def main():
     print(f" SQNR  PCM, same {args.bits} bits/sample           : {snr_pcm:6.2f} dB")
     print(f" DPCM advantage over PCM (error-free)   : {snr_dpcm_tx - snr_pcm:6.2f} dB")
     print("=" * 62)
- 
+
     if mode == "off":
         assert np.allclose(tx.x_rec, x_hat), "Rx output must match Tx local decoder on a clean channel"
         assert np.allclose(tx.error_q, rx.error_q), "Rx quantized error must match the transmitted one"
         print(" [check] receiver output == transmitter local reconstruction  ->  OK")
- 
+
     # ---- plots & audio files -----------------------------------------------
     start, s = zoom_window(len(x), p, fs, args.zoom_start, args.zoom_len, is_file)
     plot_waveforms(x, link, fs, p, args.out, s, noise_label)
     plot_histograms(x, tx, p, args.out)
     plot_prediction(x, tx, fs, p, args.out, s)
-    plot_quantizer(tx, p, args.out)
-    plot_spectrum(x, tx, x_hat, fs, p, args.out)
-    stale = ["10_channel.png", "11_error_propagation.png"]          # remove results of earlier noisy runs
+    stale = ["05_snr_vs_ber.png", "06_link_vs_ebn0.png", "08_quantizer.png", "09_spectrum.png",
+             "12_noise_levels.png", "10_channel.png", "11_error_propagation.png"]   # outputs of earlier runs / plots no longer produced
     for name in stale:
         if os.path.exists(os.path.join(args.out, name)):
             os.remove(os.path.join(args.out, name))
@@ -557,12 +446,12 @@ def main():
             print(" [plots] 10_channel.png and 11_error_propagation.png written (noise is ON)")
         else:
             print(" [plots] 10_channel.png written (no bit errors occurred, so no error-propagation plot)")
- 
+
     orig_path = os.path.join(args.out, "original.wav")
     out_path = os.path.join(args.out, "received.wav")
     D.save_wav(orig_path, x, fs)
     D.save_wav(out_path, x_hat, fs)
- 
+
     if not args.no_sweeps:
         # long recordings: run the sweeps on a short excerpt from the middle
         xs = x
@@ -570,26 +459,21 @@ def main():
             mid = len(x) // 2
             xs = x[mid - SWEEP_MAX_SAMPLES // 2: mid + SWEEP_MAX_SAMPLES // 2]
             print(f"\n (parameter sweeps use a {len(xs) / fs:.2f} s excerpt from the middle of the signal)")
-        _, s_sweep = zoom_window(len(xs), p, fs, None, args.zoom_len, True)
         bits_list, s_dpcm, s_pcm = plot_snr_vs_bits(xs, p, args.out)
         plot_snr_vs_order(xs, args.bits, args.out)
-        plot_snr_vs_ber(xs, args.bits, p, args.out)
-        plot_snr_vs_ebn0(xs, args.bits, p, args.out)
-        plot_noise_levels(xs, args.bits, p, fs, args.out, s_sweep, seed=args.seed)
         print("\n bits | DPCM SQNR (dB) | PCM SQNR (dB)")
         for b, a, c in zip(bits_list, s_dpcm, s_pcm):
             print(f"  {b:2d}  |    {a:7.2f}     |   {c:7.2f}")
- 
+
     print(f"\n Plots and WAV files saved in: {os.path.abspath(args.out)}/")
     print("   original.wav = input excerpt    received.wav = output of the DPCM link")
- 
+
     if args.play:
         print("\n Playing ORIGINAL ...")
         if play_wav(orig_path):
             print(" Playing DPCM OUTPUT ...")
             play_wav(out_path)
- 
- 
+
+
 if __name__ == "__main__":
     main()
- 
